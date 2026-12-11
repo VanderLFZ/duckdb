@@ -21,3 +21,36 @@ SELECT * FROM arrays2
 [0, 1, 2]
 [1, 2, 3]
 [2, 3, 4]
+
+statement ok
+CREATE TABLE struct_arrays (box STRUCT(cells INTEGER[2]))
+
+statement ok
+INSERT INTO struct_arrays VALUES ({'cells': [7, 11]})
+
+statement ok
+COPY struct_arrays TO '{TEST_DIR}/struct_array_roundtrip.parquet'
+
+statement ok
+TRUNCATE struct_arrays
+
+statement ok
+COPY struct_arrays FROM '{TEST_DIR}/struct_array_roundtrip.parquet'
+
+query I
+SELECT box.cells FROM struct_arrays
+----
+[7, 11]
+
+statement ok
+COPY (SELECT {'cells': [7]} AS box) TO '{TEST_DIR}/struct_array_wrong_length.parquet'
+
+statement error
+COPY struct_arrays FROM '{TEST_DIR}/struct_array_wrong_length.parquet'
+----
+Cannot cast list with length 1 to array with length 2
+
+query I
+SELECT box.cells FROM struct_arrays
+----
+[7, 11]

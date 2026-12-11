@@ -312,7 +312,8 @@ struct RemapIndex {
 		RemapIndex index;
 		index.index = idx;
 		index.type = type;
-		if (IsRemappable(type)) {
+		// Fixed-size array fields are mapped as a whole.
+		if (IsRemappable(type) && type.id() != LogicalTypeId::ARRAY) {
 			index.child_map = make_uniq<identifier_map_t<RemapIndex>>(GetMap(type));
 		}
 		return index;
@@ -375,8 +376,9 @@ struct RemapEntry {
 		RemapEntry remap;
 		remap.index = entry->second.index;
 		remap.target_type = target_entry->second.type;
-		if (source_type.id() == LogicalTypeId::SQLNULL && struct_val.IsNull()) {
-			// NULL can be cast directly to a nested type without remapping its children.
+		const bool list_to_array = source_type.id() == LogicalTypeId::LIST && target_type.id() == LogicalTypeId::ARRAY;
+		if (struct_val.IsNull() && (source_type.id() == LogicalTypeId::SQLNULL || list_to_array)) {
+			// The input cast handles the whole field, including the array length check.
 			result.emplace(remap_target, std::move(remap));
 			return;
 		}
@@ -386,12 +388,10 @@ struct RemapEntry {
 				                      source_type.ToString(), target_type.ToString());
 			}
 			if (!struct_val.IsNull()) {
-				// this is a struct - we actually need all 3 of these to be true (or none of them to be true)
-				if (!source_is_nested || !target_is_nested || struct_val.IsNull()) {
-					throw BinderException("Found a struct value (%s) as a remap, this is only expected for a nested "
-					                      "type, source type is '%s', target type is '%s'",
-					                      struct_val.ToString(), entry->second.type.ToString(),
-					                      target_entry->second.type.ToString());
+				if (!entry->second.child_map || !target_entry->second.child_map) {
+					throw BinderException("Found a struct value (%s) as a remap, but the source and target types must "
+					                      "support child mappings (source '%s', target '%s')",
+					                      struct_val.ToString(), source_type.ToString(), target_type.ToString());
 				}
 				remap.child_remaps = make_uniq<identifier_map_t<RemapEntry>>();
 				auto &remap_types = StructType::GetChildTypes(struct_val.type());
