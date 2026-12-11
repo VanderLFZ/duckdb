@@ -251,3 +251,15 @@ FROM (SELECT remap_struct(
 ) AS mapped);
 ----
 true	{'renamed': NULL}
+
+# A fixed-size array can be mapped by name as a whole field.
+query I
+SELECT remap_struct({'cells': [7, 11]::INTEGER[2]}, NULL::STRUCT(pair INTEGER[2]), {'pair': 'cells'}, NULL).pair;
+----
+[7, 11]
+
+statement error
+SELECT remap_struct({'cells': [7, 11]::INTEGER[2]}, NULL::STRUCT(pair INTEGER[2]),
+                    {'pair': ('cells', {'list': 'list'})}, NULL);
+----
+support child mappings
