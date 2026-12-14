@@ -1,0 +1,103 @@
+name: Compare compressed CSV on two DuckDB releases
+on:
+  push:
+    branches: [ci/30090-csv-compare-20261214]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    name: Compare CSV on one Linux runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/duckdb/duckdb-ci/manylinux_2_28_amd64_main@sha256:98f965c1bceaaa989e25e639cb928ce4945f9332e6bf7e243c8f2b0e6c4ee741
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the comparison script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: driver
+          persist-credentials: false
+      - name: Check out upstream bdceff3
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: duckdb/duckdb
+          ref: bdceff3c1f15dae2dff269d4fb7fcc41e09ab206
+          path: upstream
+          persist-credentials: false
+      - name: Check out the Parquet fix a9cf31c
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: VanderLFZ/duckdb
+          ref: a9cf31c743a4246d96dfebe328103fa37e425e86
+          path: branch
+          persist-credentials: false
+      - name: Download upstream Linux Release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-release-build.tar.gz
+          repository: duckdb/duckdb
+          run-id: 49194995886
+          github-token: ${{ github.token }}
+          path: upstream/build
+      - name: Download the branch Linux Release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-release-build.tar.gz
+          repository: VanderLFZ/duckdb
+          run-id: 49197337181
+          github-token: ${{ github.token }}
+          path: branch/build
+      - name: Verify binaries, test file and resource settings
+        run: |
+          set -euo pipefail
+          uname -m
+          nproc
+          head -n 1 /proc/meminfo
+          test_file=test/sql/copy/csv/test_multiple_big_compressed_csvs.test_slow
+          cmp "upstream/$test_file" "branch/$test_file"
+          sha256sum "upstream/$test_file" "branch/$test_file"
+          for arm in upstream branch; do
+            tar -xzf "$arm/build/linux-release-build.tar.gz" -C "$arm/build"
+            cli="$arm/build/release/duckdb"
+            expected=$(git -C "$arm" rev-parse --short=10 HEAD)
+            actual=$("$cli" -csv -noheader -c "SELECT source_id FROM pragma_version()")
+            echo "$arm expected=$expected actual=$actual"
+            test "$expected" = "$actual"
+            "$cli" -csv -c "SELECT current_setting('threads') AS threads, current_setting('memory_limit') AS memory_limit" | tee "$RUNNER_TEMP/$arm-settings.csv"
+          done
+          cmp "$RUNNER_TEMP/upstream-settings.csv" "$RUNNER_TEMP/branch-settings.csv"
+      - name: Upstream CSV test
+        id: upstream
+        continue-on-error: true
+        run: bash driver/run-csv.sh upstream original
+      - name: Branch CSV test
+        id: branch
+        continue-on-error: true
+        run: bash driver/run-csv.sh branch original
+      - name: Probe both builds with two SQL threads if both hit the memory limit
+        if: steps.upstream.outcome == 'failure' && steps.branch.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          if grep -q 'Out of Memory Error' "$RUNNER_TEMP/upstream-original.log" && grep -q 'Out of Memory Error' "$RUNNER_TEMP/branch-original.log"; then
+            bash driver/run-csv.sh upstream two-threads || true
+            bash driver/run-csv.sh branch two-threads || true
+          fi
+      - name: Check for an order effect if the two original outcomes differ
+        if: steps.upstream.outcome != steps.branch.outcome
+        run: |
+          bash driver/run-csv.sh branch repeat || true
+          bash driver/run-csv.sh upstream repeat || true
+      - name: Report the original test outcomes
+        if: ${{ !cancelled() }}
+        env:
+          UPSTREAM_OUTCOME: ${{ steps.upstream.outcome }}
+          BRANCH_OUTCOME: ${{ steps.branch.outcome }}
+        run: |
+          echo "Upstream $UPSTREAM_OUTCOME, branch $BRANCH_OUTCOME"
+          [[ "$UPSTREAM_OUTCOME" == success && "$BRANCH_OUTCOME" == success ]]
